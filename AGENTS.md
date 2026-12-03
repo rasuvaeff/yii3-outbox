@@ -83,7 +83,15 @@ make release-check
   claim → skip → save forever). A publisher throwing anything other than
   `PublishException` is rethrown — it is a bug, not a delivery failure — but
   only after the current message is persisted per the retry policy and the rest
-  of the claimed batch is released. Both invariants are pinned by a property
+  of the claimed batch is released. **Every write on an aborting batch gets a
+  second try** (#49): the first failure is how the batch got there, and one
+  failed call (deadlock, serialization failure) is not a storage that is down.
+  The current message's outcome is the one it was meant to get — the `$settle`
+  closure in `process()` is reassigned before each outcome write, so it always
+  names the write that may have failed. `ProcessorOneShotFaultTest` pins every
+  path and `ProcessorSimulationTest` (rasuvaeff/property-testing-sim) searches
+  for new ones; raise its `runs`/`maxLength` locally after touching
+  `process()`. Both invariants are pinned by a property
   test in `ProcessorTest`; do not "simplify" either branch away.
 - `RetryPolicy::isReadyForRetry()` takes `DateTimeImmutable $now` — caller provides
   the clock, not the policy.
