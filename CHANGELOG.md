@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.3 — 2026-12-03
 
 - Fixed: a one-shot storage failure while recording a message's outcome no longer strands it in `Processing` (#49). On an aborting batch the current message is written again with the outcome it was meant to get (the spent attempt counted), and every write of the abort path — that one and each message put back — gets a second try. A storage that stays down still leaves rows for an operator; an abort now logs two errors per message instead of one.
 - Tests: deterministic simulation of two workers with one-shot storage and publisher faults (`rasuvaeff/property-testing-sim` in `require-dev`).
