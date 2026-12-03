@@ -468,7 +468,8 @@ final class ProcessorTest
     {
         // The release reaches for the storage that may well be why the batch
         // aborted. If its own failure propagated, the caller would receive a
-        // symptom instead of the cause.
+        // symptom instead of the cause. A storage that stays down fails both
+        // tries of every write.
         $logger = $this->logger();
         [$storage] = $this->plainStorage();
         $processor = new Processor(
@@ -503,6 +504,8 @@ final class ProcessorTest
         Assert::same($this->errorMessages->all(), [
             'Outbox publisher threw an unexpected exception',
             'Failed to persist an outbox message while aborting the batch',
+            'Failed to persist an outbox message while aborting the batch',
+            'Failed to release a claimed outbox message',
             'Failed to release a claimed outbox message',
         ]);
         Assert::same($this->errorContexts->all(), [
@@ -514,6 +517,16 @@ final class ProcessorTest
             ],
             [
                 'messageId' => 'msg-1',
+                'exception' => \LogicException::class,
+                'error' => 'storage is down',
+            ],
+            [
+                'messageId' => 'msg-1',
+                'exception' => \LogicException::class,
+                'error' => 'storage is down',
+            ],
+            [
+                'messageId' => 'msg-2',
                 'exception' => \LogicException::class,
                 'error' => 'storage is down',
             ],

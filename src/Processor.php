@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\Yii3Outbox;
 
+use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Psr\Clock\ClockInterface;
@@ -48,15 +49,19 @@ final readonly class Processor
      * Every message the batch claimed leaves `Processing`: published, saved
      * back as `Pending` for a later retry, or marked `Failed` once the
      * {@see RetryPolicy} has no attempts left. That holds for the exceptional
-     * path too — whatever aborts the batch, the messages it claimed but never
-     * attempted are released before the exception propagates.
+     * path too — whatever aborts the batch, the message it was on gets its
+     * outcome recorded (an attempt that started counts) and the messages it
+     * claimed but never attempted are released, all before the exception
+     * propagates.
      *
-     * The release reaches for the same storage that may be the reason the batch
-     * aborted, so it is best-effort by construction: a storage that is down
-     * cannot be told anything, and those rows stay `Processing` until it comes
-     * back and someone moves them. What the release does guarantee is that its
-     * own failures are logged rather than thrown — the caller receives the
-     * exception that aborted the batch, never one raised while reacting to it.
+     * Those writes reach for the same storage that may be the reason the batch
+     * aborted, so each gets a second try: a single failed call — a deadlock, a
+     * serialization failure, a dropped connection — does not strand a row. A
+     * storage that keeps failing cannot be told anything, and those rows stay
+     * `Processing` until it comes back and someone moves them. What the abort
+     * path does guarantee is that its own failures are logged rather than
+     * thrown — the caller receives the exception that aborted the batch, never
+     * one raised while reacting to it.
      *
      * @throws \Throwable whatever the publisher threw that was not a
      *                    {@see PublishException}, or whatever the storage threw
@@ -71,6 +76,13 @@ final readonly class Processor
         $skipped = 0;
 
         foreach ($messages as $index => $message) {
+            // How to record this message's outcome if the batch aborts before
+            // that record is made. Set before every write, so a write that
+            // throws leaves behind exactly the outcome it failed to record.
+            $settle = function () use ($message): void {
+                $this->putBack($message);
+            };
+
             try {
                 // Attempts already spent: this message is not waiting for
                 // anything, it is done. Saving it back as Pending — which a
@@ -91,6 +103,11 @@ final readonly class Processor
                 }
 
                 $message = $message->withAttempt($now);
+                $attempted = $message;
+                // From here on the attempt counts, whatever ends it.
+                $settle = function () use ($attempted): void {
+                    $this->persistFailure($attempted);
+                };
 
                 try {
                     $this->publisher->publish($message);
@@ -105,6 +122,9 @@ final readonly class Processor
                     if ($e->isTerminal()) {
                         // The publisher knows no retry can fix this; spending
                         // the remaining attempts would only delay the alert.
+                        $settle = function () use ($attempted): void {
+                            $this->storage->markFailed($attempted);
+                        };
                         $this->storage->markFailed($message);
                     } else {
                         $this->persistFailure($message);
@@ -123,8 +143,6 @@ final readonly class Processor
                         'exception' => $e::class,
                         'error' => $e->getMessage(),
                     ]);
-
-                    $this->persistDuringAbort($message);
 
                     throw $e;
                 }
@@ -148,16 +166,17 @@ final readonly class Processor
                         'error' => $e->getMessage(),
                     ]);
 
-                    $this->persistDuringAbort($message);
-
                     throw $e;
                 }
 
                 $published++;
             } catch (\Throwable $e) {
-                // Whatever ended this message, the rest of the batch is still
-                // claimed and nothing in this API would move it out of
-                // Processing on its own.
+                // Whatever ended this message, it is still claimed, and so is
+                // the rest of the batch: nothing in this API would move them out
+                // of Processing on its own. The write that just failed may well
+                // have been a one-off — a deadlock, a serialization failure —
+                // so the current message gets its outcome recorded again.
+                $this->settleDuringAbort($settle, $message);
                 $this->release(\array_slice($messages, $index + 1));
 
                 throw $e;
@@ -212,20 +231,18 @@ final readonly class Processor
     }
 
     /**
-     * Same, on a batch that is already aborting. A storage failure here is
-     * logged rather than thrown: it would otherwise replace the exception the
-     * caller needs to see with a symptom of it.
+     * Records the current message's outcome on a batch that is already
+     * aborting. The write gets a second try: the first one failing is how the
+     * batch got here, and a single failed call is not a storage that is down.
+     * Failures are logged rather than thrown — they would otherwise replace the
+     * exception the caller needs to see with a symptom of it.
+     *
+     * @param Closure(): void $write
      */
-    private function persistDuringAbort(OutboxMessage $message): void
+    private function settleDuringAbort(Closure $write, OutboxMessage $message): void
     {
-        try {
-            $this->persistFailure($message);
-        } catch (\Throwable $e) {
-            $this->logger->error('Failed to persist an outbox message while aborting the batch', [
-                'messageId' => $message->getId(),
-                'exception' => $e::class,
-                'error' => $e->getMessage(),
-            ]);
+        if (!$this->tryDuringAbort($write, $message, 'Failed to persist an outbox message while aborting the batch')) {
+            $this->tryDuringAbort($write, $message, 'Failed to persist an outbox message while aborting the batch');
         }
     }
 
@@ -236,31 +253,59 @@ final readonly class Processor
      * and the only way the release does not recreate the state this class
      * exists to avoid.
      *
-     * Each message is released independently and a failure to release one is
-     * logged, not thrown: the storage may well be what aborted the batch, and
-     * the caller must still receive that original exception.
+     * Each message is released independently, with the same second try as
+     * the current message; a failure is logged, not thrown: the storage may
+     * well be what aborted the batch, and the caller must still receive that
+     * original exception.
      *
      * @param list<OutboxMessage> $messages
      */
     private function release(array $messages): void
     {
         foreach ($messages as $message) {
-            try {
-                if ($this->retryPolicy->shouldRetry($message)) {
-                    $this->storage->save($message->withStatus(OutboxStatus::Pending));
+            $putBack = function () use ($message): void {
+                $this->putBack($message);
+            };
 
-                    continue;
-                }
-
-                $this->terminateExhausted($message);
-            } catch (\Throwable $e) {
-                $this->logger->error('Failed to release a claimed outbox message', [
-                    'messageId' => $message->getId(),
-                    'exception' => $e::class,
-                    'error' => $e->getMessage(),
-                ]);
+            if (!$this->tryDuringAbort($putBack, $message, 'Failed to release a claimed outbox message')) {
+                $this->tryDuringAbort($putBack, $message, 'Failed to release a claimed outbox message');
             }
         }
+    }
+
+    /**
+     * @param Closure(): void $write
+     */
+    private function tryDuringAbort(Closure $write, OutboxMessage $message, string $failure): bool
+    {
+        try {
+            $write();
+
+            return true;
+        } catch (\Throwable $e) {
+            $this->logger->error($failure, [
+                'messageId' => $message->getId(),
+                'exception' => $e::class,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * What the loop does with a message it does not attempt: back to
+     * `Pending`, or `Failed` once no attempts are left.
+     */
+    private function putBack(OutboxMessage $message): void
+    {
+        if ($this->retryPolicy->shouldRetry($message)) {
+            $this->storage->save($message->withStatus(OutboxStatus::Pending));
+
+            return;
+        }
+
+        $this->terminateExhausted($message);
     }
 
     private function terminateExhausted(OutboxMessage $message): void

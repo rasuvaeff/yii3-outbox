@@ -519,10 +519,19 @@ instead would be a row nothing in this API can move. That branch logs
 publisher warning — during a storage incident an operator should not be sent to
 debug the publisher.
 
+The same holds for every other write of an outcome — `save()` after a retryable
+failure, `markFailed()` after a terminal one or on an exhausted message: if it
+throws, the message is still written with the outcome it was meant to get, the
+attempt it just spent counted.
+
 The release is best-effort by construction: it reaches for the same storage that
-may be the reason the batch aborted, and a storage that is down cannot be told
-anything. What it does guarantee is that its own failures are logged
-(`Failed to release a claimed outbox message`) rather than thrown — the
+may be the reason the batch aborted. Each of its writes — the current message's
+outcome and every message put back — gets a second try, so a single failed call
+(a deadlock, a serialization failure, a dropped connection) does not leave a row
+in `Processing`; a storage that stays down cannot be told anything. What it does
+guarantee is that its own failures are logged
+(`Failed to persist an outbox message while aborting the batch`,
+`Failed to release a claimed outbox message`) rather than thrown — the
 exception you catch is always the one that aborted the batch, never a symptom
 raised while reacting to it.
 
