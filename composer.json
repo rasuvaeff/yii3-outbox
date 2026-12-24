@@ -3,6 +3,7 @@
     "description": "Transactional outbox pattern for Yii3",
     "license": "BSD-3-Clause",
     "type": "library",
+    "abandoned": "rasuvaeff/outbox",
     "keywords": [
         "event-driven",
         "message-queue",
