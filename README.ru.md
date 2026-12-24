@@ -9,6 +9,11 @@
 [![License](https://poser.pugx.org/rasuvaeff/yii3-outbox/license)](https://packagist.org/packages/rasuvaeff/yii3-outbox)
 [English version](README.md)
 
+> **Пакет заморожен.** Он помечен abandoned в пользу
+> [`rasuvaeff/outbox`](https://packagist.org/packages/rasuvaeff/outbox): тот же
+> код под именем без привязки к фреймворку, развитие идёт там. Шаги перехода —
+> в `UPGRADE.md` нового пакета.
+
 Реализация паттерна transactional outbox для Yii3. Предоставляет stateless-ядро
 для надёжной публикации сообщений с настраиваемыми политиками повторов.
 

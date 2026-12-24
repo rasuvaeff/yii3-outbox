@@ -9,6 +9,11 @@
 [![License](https://poser.pugx.org/rasuvaeff/yii3-outbox/license)](https://packagist.org/packages/rasuvaeff/yii3-outbox)
 [Русская версия](README.ru.md)
 
+> **This package is frozen.** It is marked abandoned in favour of
+> [`rasuvaeff/outbox`](https://packagist.org/packages/rasuvaeff/outbox): the same
+> code under a framework-agnostic name, where development continues. See the
+> `UPGRADE.md` of the new package for the steps.
+
 Transactional outbox pattern implementation for Yii3. Provides a stateless core
 for reliably publishing messages with configurable retry policies.
 
